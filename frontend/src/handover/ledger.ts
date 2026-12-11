@@ -9,7 +9,8 @@ export type Desk = typeof receivingDesks[number]
 type Source = { module: string; row: number; title: string; state: string }
 type Material = { id: string; title: string; kind: MaterialKind; revisions: Revision[] }
 type Revision = { number: number; body: string; createdAt: string; state: '草稿' | '已核发' | '已撤回'; source?: Source }
-type Handover = { id: string; materialId: string; revision: number; desk: Desk; state: '待领取' | '已领取' | '已办结' | '已退回'; createdAt: string; receipt?: Receipt }
+export type Transfer = { fromDesk: Desk; toDesk: Desk; at: string; receipt?: Receipt }
+export type Handover = { id: string; materialId: string; revision: number; desk: Desk; state: '待领取' | '已领取' | '待接办' | '已办结' | '已退回'; createdAt: string; receipt?: Receipt; transfers?: Transfer[] }
 type Receipt = { materialTitle: string; body: string; kind: MaterialKind; revision: number; source?: Source; receivedAt: string; resolution?: string }
 type Event = { id: string; at: string; action: string; target: string; desk?: Desk }
 export type ReceiptCheck = { id: string; title: string; revision: number; result: '相符' | '有出入'; note: string; checkedAt: string }
@@ -116,9 +117,10 @@ export function dispatchMaterial(key: string, number: number, desk: Desk) {
   })
 }
 
-export function receiveHandover(key: string) {
+export function receiveHandover(key: string, actor?: Desk) {
   return update(ledger => {
     const handover = handoverAt(ledger, key)
+    if (actor && handover.desk !== actor) throw new Error('此交接已转交其他席位')
     if (handover.state !== '待领取') throw new Error('此交接已经受理')
     const material = materialAt(ledger, handover.materialId)
     const revision = revisionAt(material, handover.revision)
@@ -130,15 +132,57 @@ export function receiveHandover(key: string) {
   })
 }
 
-export function resolveHandover(key: string, next: '已办结' | '已退回', explanation: string) {
+export function resolveHandover(key: string, next: '已办结' | '已退回', explanation: string, actor?: Desk) {
   const reason = explanation.trim()
   if (!reason || reason.length > 300) throw new Error('办理说明须为 1 至 300 字符')
   return update(ledger => {
     const handover = handoverAt(ledger, key)
+    if (actor && handover.desk !== actor) throw new Error('此交接已转交其他席位，原席不能再办理')
     if (handover.state !== '已领取' || !handover.receipt) throw new Error('只有已领取的交接可以办结或退回')
     handover.state = next
     handover.receipt.resolution = reason
     append(ledger, next === '已办结' ? '办结交接' : '退回交接', key, handover.desk)
+  })
+}
+
+export function transferHandover(key: string, toDesk: Desk, actor?: Desk) {
+  if (!receivingDesks.includes(toDesk)) throw new Error('接班席无效')
+  return update(ledger => {
+    const handover = handoverAt(ledger, key)
+    if (actor && handover.desk !== actor) throw new Error('此交接已转交其他席位')
+    if (handover.state !== '已领取' || !handover.receipt) throw new Error('只有已领取的交接可以换班转出')
+    const fromDesk = handover.desk
+    if (toDesk === fromDesk) throw new Error('换班目标须为其他席位')
+    handover.transfers = [...handover.transfers ?? [], { fromDesk, toDesk, at: now(), receipt: handover.receipt }]
+    handover.desk = toDesk
+    handover.state = '待接办'
+    append(ledger, `换班转出至${toDesk}`, key, fromDesk)
+    append(ledger, `换班转入自${fromDesk}`, key, toDesk)
+  })
+}
+
+export function acceptHandoverTransfer(key: string, desk: Desk, reviewed: { materialTitle: string; body: string; revision: number; receivedAt: string }, result: ReceiptCheck['result'], note: string) {
+  const explanation = note.trim()
+  if (!explanation || explanation.length > 300) throw new Error('核对说明须为 1 至 300 字符')
+  return update(ledger => {
+    const handover = handoverAt(ledger, key)
+    if (handover.state !== '待接办') throw new Error('此交接当前不在待接办状态')
+    if (handover.desk !== desk) throw new Error('此交接不属于当前接办席位')
+    const check = { id: id(), title: reviewed.materialTitle, revision: reviewed.revision, result, note: explanation, checkedAt: now() }
+    ledger.checks.push(check)
+    append(ledger, `回执核对${result}`, check.id, desk)
+    const current = handover.receipt
+    const adopt = result === '相符' && !!current
+      && current.body === reviewed.body && current.revision === reviewed.revision && current.receivedAt === reviewed.receivedAt
+    if (adopt) {
+      handover.state = '已领取'
+      append(ledger, '确认接办（采用移交实收）', key, desk)
+    } else {
+      handover.state = '待领取'
+      delete handover.receipt
+      append(ledger, '确认接办（仍需本人实收）', key, desk)
+    }
+    return adopt
   })
 }
 
@@ -152,6 +196,13 @@ export function internalReceipt(ledger: Ledger, key: string) {
   const handover = handoverAt(ledger, key)
   if (!handover.receipt) throw new Error('尚无领取凭据')
   return { version: 1, ...handover }
+}
+
+export function transferredReceipt(ledger: Ledger, key: string, desk: Desk) {
+  const handover = handoverAt(ledger, key)
+  const record = [...handover.transfers ?? []].reverse().find(r => r.fromDesk === desk && r.receipt)
+  if (!record?.receipt) throw new Error('没有当时的收货凭据')
+  return { version: 1, ...handover, desk: record.fromDesk, receipt: record.receipt }
 }
 
 export function recordReceiptCheck(title: string, revision: number, result: ReceiptCheck['result'], note: string) {

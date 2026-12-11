@@ -5,7 +5,8 @@ import { useLedger } from '@/handover/useLedger'
 
 const { ledger, error } = useLedger()
 const filter = ref('全部')
-const events = computed(() => ledger.value.events.filter(r => filter.value === '全部' || r.desk === filter.value).slice().reverse())
+// 按办理时间正序列出：其他页面新落账的记录追加在末尾，已查到的行位置保持不动。
+const events = computed(() => ledger.value.events.filter(r => filter.value === '全部' || r.desk === filter.value))
 const labels = computed(() => new Map([
   ...ledger.value.checks.map(r => [r.id, r.title] as const),
   ...ledger.value.materials.map(r => [r.id, r.title] as const),

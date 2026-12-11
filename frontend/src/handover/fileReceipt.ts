@@ -1,4 +1,4 @@
-export type ReceiptDocument = { materialTitle: string; body: string; revision: number; receivedAt: string }
+export type ReceiptDocument = { materialTitle: string; body: string; revision: number; receivedAt: string; handoverId?: string }
 
 function record(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -17,5 +17,6 @@ export async function readReceipt(file: File): Promise<ReceiptDocument> {
       || typeof receivedAt !== 'string' || !Number.isFinite(Date.parse(receivedAt))) {
     throw new Error('回执缺少有效标题、正文、版本或领取时间')
   }
-  return { materialTitle, body, revision, receivedAt }
+  const handoverId = typeof value.id === 'string' && value.id ? value.id : undefined
+  return { materialTitle, body, revision, receivedAt, handoverId }
 }
